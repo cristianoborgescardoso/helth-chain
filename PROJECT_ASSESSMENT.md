@@ -19,9 +19,11 @@ Confirmation requires a recorded, unused transaction ID, the expected `BTC_SIM` 
 
 Reservation creation is synchronized within one application instance. Expired payments fail validation, but the service retains the reservation. The [implementation plan](RCS_IMPLEMENTATION_PLAN.md) covers persistent holds, automatic release and recovery across restarts.
 
-## Proposed simulation and reconciliation engine
+## Proposed settlement engine and multi-node simulator
 
-The engineering question is how to keep payment decisions consistent with a changing chain while preserving appointments already promised to patients. The planned Java engine can run scenarios without the web application. It receives synthetic transfers, blocks and delivery events and produces a trace of each node’s selected branch, payment evidence and reconciliation decisions. Appointment data stays in the booking application.
+The planned Java settlement engine will run independently of the marketplace. Its inputs are payment intents, hold deadlines and the ledger evidence visible to one observer. It will emit decisions keyed by intent and revision so clients can apply each change once. The booking application will own the appointment and decide how each payment change affects the schedule.
+
+The simulator will drive the engine with synthetic transfers, blocks and delivery events. A standalone runner will record each node’s selected branch, the evidence available at each virtual instant and every resulting decision. The runner can exercise the full settlement policy without a browser, database or Spring services.
 
 ### Simulation rules
 
@@ -45,11 +47,19 @@ The first planned scenario uses the existing two-confirmation threshold. Both br
 
 If B1 instead contains a conflicting transfer that spends the same sender sequence number, T cannot return on that branch. The payment remains flagged. The engine records the reversal and its cause without deleting the earlier confirmation. A late payment for an expired hold cannot take a slot from a later booking.
 
-### Independent verification
+### Independent oracle
 
-A separate reference model will reconstruct the observing node’s valid branches from raw scenario inputs after each event. It will recompute balances, transfer inclusion, depth and expected payment state from genesis without calling the simulator’s branch selection, rollback or payment decision code. The test runner will compare each transition, including intermediate incorrect confirmations that a final snapshot could miss.
+A separately written reference model will reconstruct the observing node’s valid branches from raw scenario inputs after each event. It will recompute balances, transfer inclusion, depth and expected payment state from genesis. The oracle and engine will share only the scenario format and comparison schema. They will implement ordering, branch selection, accounting, expiry and payment decisions independently. Tests will compare the resulting state and emitted decisions after each event, including transient errors that disappear before the final snapshot.
 
-For each mismatch, the runner will retain the seed, rules version, ordered inputs, first divergent event and expected and actual states. A second run will compare hashes of canonically ordered state and decision traces. The [validation plan](RCS_IMPLEMENTATION_PLAN.md) defines the scenario counts and acceptance checks.
+The acceptance target is zero mismatches across 10,000 distinct seeds. For each mismatch, the runner will retain the seed, rules version, ordered inputs, first divergent event and expected and actual states. A second run will compare hashes of canonically ordered state and decision traces.
+
+### Failure shrinker
+
+The shrinker will keep the original seed for provenance and minimize the recorded scenario. It will first discard events after the first divergence, then remove groups of events and finally individual events. Each candidate must remain valid, including parent-block references and intent creation. Each replay starts with fresh engine and oracle state.
+
+A reduction is accepted only if it reproduces the same discrepancy for the same intent, decision type and expected versus observed outcome. A different error or an invalid input cannot substitute for the original failure. The result is **1-minimal** when no single remaining event can be removed while retaining a valid reproduction. This criterion makes minimality testable without claiming a globally shortest trace.
+
+The output will include the original and reduced traces, seed, initial state, rules version and mismatch details. The reduced scenario can be replayed directly without regenerating random inputs. After a fix, it becomes a regression test.
 
 ## Planned workspaces
 
@@ -70,9 +80,9 @@ The design separates the question “Which booking does this payment cover?” f
 1. The scheduling service places a temporary hold on an available slot. The patient selects an asset and network accepted by the clinician.
 2. The payment service records a `PaymentIntent` with an immutable quote, booking reference, destination, expiry and confirmation threshold. Changes to the clinician’s settings apply to new quotes.
 3. The service queries the `BlockchainGateway` output port. Its adapter translates ledger observations into a `SettlementEvidence` value containing the network, asset, transaction reference, destination, amount, observation time, confirmation depth and finality status.
-4. Initial confirmation requires a successful transfer on the selected branch, sufficient depth, matching network, asset and destination, at least the quoted amount and an active hold before expiry. The transfer reference binds to one intent. Retrying an operation cannot create a second settlement.
+4. Each distinct successful transfer on the selected branch contributes once when it reaches the required depth and matches the quoted network, asset and destination. The engine recomputes the eligible total when the branch changes. A shortfall remains pending. An excess is recorded for review and cannot fund a second booking.
 5. Once booked, the appointment and payment have separate states. A reversal flags the existing booking. Recovery of the same transfer can clear the flag without creating another booking or applying the original hold deadline again.
-6. An unpaid hold expires at its deadline and releases the slot. A late transfer enters reconciliation so it cannot displace a subsequent reservation.
+6. Initial settlement requires the observer to see sufficient eligible value strictly before the hold deadline. At the exact deadline expiry wins, even if a notification arrives at the same virtual instant. Late evidence enters reconciliation and cannot displace a subsequent reservation. A stale notification triggers a fresh lookup against the current tip.
 
 ### Assets and network costs
 
@@ -90,6 +100,8 @@ An optional `evm-test` profile would select `Web3jBlockchainGateway` for a separ
 
 The simulator will run in one JVM with in-memory nodes and file-based traces. The first milestone uses the existing Java and JUnit dependencies. Later persistence work targets a local SQLite file with a prepared JDBC driver. PostgreSQL remains an option for concurrency tests where already available. The service split will follow the scheduling, payment and audit boundaries established in the single application.
 
-A Spring API Gateway will route browser requests to locally registered services. An identity service will issue short-lived JWTs for fictional accounts. Each service will check access to its own resources and expose health, readiness, build information and metrics through Spring Boot Actuator.
+The integrated release requires Spring Cloud Gateway and local service discovery. The gateway will route requests from the patient interface and the clinician and secretary dashboards to registered scheduling, settlement and audit services. Each administrative action will record the acting account, practice and affected booking or setting.
+
+A local identity service will issue short-lived JWTs for fictional accounts. Spring Security will validate tokens and enforce role, ownership and practice boundaries at the service handling each request. Spring Boot Actuator will expose local health, readiness, build information and metrics. Operational counters will track reversals, recoveries, unresolved payments and retries without including aliases, tokens or wallet identifiers.
 
 The target deployment runs as local Java processes without Docker, cloud accounts or public blockchain access.

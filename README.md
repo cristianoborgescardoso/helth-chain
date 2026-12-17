@@ -4,7 +4,13 @@ Health Chain Sandbox explores a payment failure that can happen after an appoint
 
 The current Java 21 and Spring Boot prototype reserves appointments, matches simulated transfers to booking-specific destinations and prevents a second reservation for the same slot. The browser supplies the confirmation count.
 
-The next phase will build a standalone deterministic blockchain simulator and payment reconciliation engine. The booking application will be its first client. A planned [two-branch scenario](PROJECT_ASSESSMENT.md#worked-example) follows a payment from confirmation through reversal and recovery while the appointment stays reserved.
+## Planned system
+
+The booking application will be the first client of a standalone payment settlement engine backed by a deterministic multi-node blockchain simulator. The central challenge is deciding whether a payment still covers an appointment when blocks change, transfers arrive out of order and a reservation expires. A [worked example](PROJECT_ASSESSMENT.md#worked-example) follows one appointment through confirmation, reversal and recovery.
+
+The correctness target is zero differences from an independently written reference model (the oracle) over 10,000 seeds. A failure shrinker will reduce each discrepancy to a small, replayable sequence of events while retaining the original seed.
+
+The planned release also includes patient, clinician and secretary workspaces, Spring Cloud Gateway, local service discovery, JWT authentication and Spring Boot Actuator. The [implementation plan](RCS_IMPLEMENTATION_PLAN.md) defines acceptance checks for both the engine and the integrated application.
 
 All examples use fictional aliases and `BTC_SIM`, a test asset with no monetary value. The application runs without a wallet, a blockchain node or an external payment provider.
 
@@ -40,7 +46,7 @@ The [booking list](http://localhost:8080/api/bookings) shows the resulting state
 ## Documentation
 
 - [Architecture and scope](PROJECT_ASSESSMENT.md) describes the current implementation and the proposed payment and scheduling boundaries.
-- [Implementation plan](RCS_IMPLEMENTATION_PLAN.md) covers the first eight hours, the independent reference model and the target of 10,000 reproducible scenarios.
+- [Implementation plan](RCS_IMPLEMENTATION_PLAN.md) covers the first eight hours, automated validation and manual demonstrations.
 
 ## License
 
