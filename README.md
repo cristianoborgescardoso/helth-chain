@@ -1,8 +1,10 @@
 # Health Chain Sandbox
 
-Health Chain Sandbox is a local Spring Boot application for booking appointments with fictional clinicians. It is distributed under the [MIT License](LICENSE).
+Health Chain Sandbox explores a payment failure that can happen after an appointment is booked. What should happen to the reservation if a competing blockchain branch replaces the blocks that confirmed its payment?
 
-Each reservation has its own payment destination. The demo shows how the service matches a simulated transfer to a booking and prevents a second reservation for the same slot.
+The current Java 21 and Spring Boot prototype reserves appointments, matches simulated transfers to booking-specific destinations and prevents a second reservation for the same slot. The browser supplies the confirmation count.
+
+The next phase will build a standalone deterministic blockchain simulator and payment reconciliation engine. The booking application will be its first client. A planned [two-branch scenario](PROJECT_ASSESSMENT.md#worked-example) follows a payment from confirmation through reversal and recovery while the appointment stays reserved.
 
 All examples use fictional aliases and `BTC_SIM`, a test asset with no monetary value. The application runs without a wallet, a blockchain node or an external payment provider.
 
@@ -38,4 +40,8 @@ The [booking list](http://localhost:8080/api/bookings) shows the resulting state
 ## Documentation
 
 - [Architecture and scope](PROJECT_ASSESSMENT.md) describes the current implementation and the proposed payment and scheduling boundaries.
-- [Implementation plan](RCS_IMPLEMENTATION_PLAN.md) lists planned milestones with automated tests and manual checks.
+- [Implementation plan](RCS_IMPLEMENTATION_PLAN.md) covers the first eight hours, the independent reference model and the target of 10,000 reproducible scenarios.
+
+## License
+
+Health Chain Sandbox is distributed under the [MIT License](LICENSE).

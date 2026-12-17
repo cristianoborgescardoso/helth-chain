@@ -19,6 +19,38 @@ Confirmation requires a recorded, unused transaction ID, the expected `BTC_SIM` 
 
 Reservation creation is synchronized within one application instance. Expired payments fail validation, but the service retains the reservation. The [implementation plan](RCS_IMPLEMENTATION_PLAN.md) covers persistent holds, automatic release and recovery across restarts.
 
+## Proposed simulation and reconciliation engine
+
+The engineering question is how to keep payment decisions consistent with a changing chain while preserving appointments already promised to patients. The planned Java engine can run scenarios without the web application. It receives synthetic transfers, blocks and delivery events and produces a trace of each node’s selected branch, payment evidence and reconciliation decisions. Appointment data stays in the booking application.
+
+### Simulation rules
+
+- A scenario defines a seed, initial balances, network topology, fault schedule and rules version. A virtual clock orders events by simulated time and then by sequence number. The runner records inputs so that the same failure can be reproduced without wall-clock timing.
+- Each simulated node maintains a pool of pending transactions, a tree of blocks linked by parent ID and a ledger for its selected branch. A transfer consumes the next sequence number for its sender and debits an available balance. Conflicting transfers can appear on competing branches. Only one transfer with a given sender and sequence number can apply on a single branch.
+- The simulator assigns equal weight to each valid block. Each node selects the longest valid branch it has received, breaking ties by the lowest tip ID. This simplified rule is specific to the sandbox. Nodes may disagree during a partition and must converge once they receive the same valid blocks.
+- On a branch change, a node finds the common ancestor, undoes the old suffix, applies the new suffix and rechecks displaced transfers against the new balances and sequence numbers. A transfer included at height H on the selected chain has depth `tipHeight - H + 1`. A transfer absent from that chain has depth zero.
+- The payment service observes one configured node. It reevaluates affected intents after each change of tip, including payments previously marked confirmed. An unavailable observation triggers a retry. Only evidence of a branch change or reduced depth can invalidate a prior confirmation in this model.
+
+### Worked example
+
+The first planned scenario uses the existing two-confirmation threshold. Both branches start from the same parent. The observing node receives the longer branch in one update.
+
+| Observed chain | Evidence for transfer T | Payment | Appointment |
+| --- | --- | --- | --- |
+| A1 includes T | Depth 1 | Pending | Held |
+| A1 → A2 | Depth 2 | Confirmed | Booked once |
+| B1 → B2 → B3 replaces A1 → A2 | T absent | Reconciliation required | Still booked, flagged for follow-up |
+| B4 includes T again | Depth 1 | Reconciliation required | Still booked |
+| B5 extends B4 | Depth 2 | Confirmed again | Same booking, flag cleared |
+
+If B1 instead contains a conflicting transfer that spends the same sender sequence number, T cannot return on that branch. The payment remains flagged. The engine records the reversal and its cause without deleting the earlier confirmation. A late payment for an expired hold cannot take a slot from a later booking.
+
+### Independent verification
+
+A separate reference model will reconstruct the observing node’s valid branches from raw scenario inputs after each event. It will recompute balances, transfer inclusion, depth and expected payment state from genesis without calling the simulator’s branch selection, rollback or payment decision code. The test runner will compare each transition, including intermediate incorrect confirmations that a final snapshot could miss.
+
+For each mismatch, the runner will retain the seed, rules version, ordered inputs, first divergent event and expected and actual states. A second run will compare hashes of canonically ordered state and decision traces. The [validation plan](RCS_IMPLEMENTATION_PLAN.md) defines the scenario counts and acceptance checks.
+
 ## Planned workspaces
 
 | Role | Responsibilities | Access boundary |
@@ -38,8 +70,9 @@ The design separates the question “Which booking does this payment cover?” f
 1. The scheduling service places a temporary hold on an available slot. The patient selects an asset and network accepted by the clinician.
 2. The payment service records a `PaymentIntent` with an immutable quote, booking reference, destination, expiry and confirmation threshold. Changes to the clinician’s settings apply to new quotes.
 3. The service queries the `BlockchainGateway` output port. Its adapter translates ledger observations into a `SettlementEvidence` value containing the network, asset, transaction reference, destination, amount, observation time, confirmation depth and finality status.
-4. The domain checks the evidence against the quote and the active hold. A pending transfer remains unconfirmed. A successful match consumes the transfer reference once and confirms the booking. Retrying the same operation returns the recorded outcome.
-5. An expired hold releases the slot. A late transfer enters reconciliation so it cannot displace a subsequent reservation.
+4. Initial confirmation requires a successful transfer on the selected branch, sufficient depth, matching network, asset and destination, at least the quoted amount and an active hold before expiry. The transfer reference binds to one intent. Retrying an operation cannot create a second settlement.
+5. Once booked, the appointment and payment have separate states. A reversal flags the existing booking. Recovery of the same transfer can clear the flag without creating another booking or applying the original hold deadline again.
+6. An unpaid hold expires at its deadline and releases the slot. A late transfer enters reconciliation so it cannot displace a subsequent reservation.
 
 ### Assets and network costs
 
@@ -55,7 +88,7 @@ An optional `evm-test` profile would select `Web3jBlockchainGateway` for a separ
 
 ## Planned local deployment
 
-The first persistence milestone uses SQLite. PostgreSQL remains an option for later concurrency tests. The service split will follow the scheduling, payment and audit boundaries established in the single application.
+The simulator will run in one JVM with in-memory nodes and file-based traces. The first milestone uses the existing Java and JUnit dependencies. Later persistence work targets a local SQLite file with a prepared JDBC driver. PostgreSQL remains an option for concurrency tests where already available. The service split will follow the scheduling, payment and audit boundaries established in the single application.
 
 A Spring API Gateway will route browser requests to locally registered services. An identity service will issue short-lived JWTs for fictional accounts. Each service will check access to its own resources and expose health, readiness, build information and metrics through Spring Boot Actuator.
 
