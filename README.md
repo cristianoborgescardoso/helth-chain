@@ -1,16 +1,41 @@
 # Health Chain Sandbox
 
-An offline, fictional appointment-booking and deterministic payment-verification prototype. It demonstrates product and systems design only; it does not hold keys, access a blockchain, process real payments, or store health data.
+Health Chain Sandbox is a local Spring Boot application for booking appointments with fictional clinicians. It is distributed under the [MIT License](LICENSE).
 
-## Run locally (Java 21 + Spring Boot)
+Each reservation has its own payment destination. The demo shows how the service matches a simulated transfer to a booking and prevents a second reservation for the same slot.
 
-```powershell
-$env:JAVA_HOME='D:\windows_apps\jdk-21.0.7'
-$env:Path="$env:JAVA_HOME\bin;$env:Path"
+All examples use fictional aliases and `BTC_SIM`, a test asset with no monetary value. The application runs without a wallet, a blockchain node or an external payment provider.
+
+## Running locally
+
+The project requires JDK 21 and Maven. The first build and launch may need access to a Maven repository to resolve dependencies and plugins. The following commands run from the directory containing [pom.xml](pom.xml).
+
+```sh
+mvn --version
 mvn test
 mvn spring-boot:run
 ```
 
-Visit `http://localhost:8080`. Enter a fictitious alias, reserve a slot, then use **Simulate valid payment and confirm**.
+The Maven version output should list Java 21. Spring Boot serves the [booking page](http://localhost:8080/) and the REST API on the same port.
 
-The implementation plan and RCS verification criteria are in [RCS_IMPLEMENTATION_PLAN.md](RCS_IMPLEMENTATION_PLAN.md).
+## Booking walkthrough
+
+1. Open the booking page in two tabs. A fresh instance lists four sample slots with fixed UTC timestamps.
+2. In the first tab, keep the **Demo Patient** alias and select **Reserve** for `slot-101`. The page displays the booking ID, a simulated destination and a price of 25,000 satoshis.
+3. In the second tab, try to reserve the same slot before refreshing. The service returns `SLOT_UNAVAILABLE`. **Refresh availability** removes the slot from the list.
+4. In the first tab, select **Simulate valid payment and confirm** within 15 minutes. The page displays `Confirmed: PAID_CONFIRMED`.
+
+The [booking list](http://localhost:8080/api/bookings) shows the resulting state and transaction ID. Clinician search is currently available through the API, for example [a search for Cardiology](http://localhost:8080/api/doctors?q=Cardiology).
+
+## Current limits
+
+- Bookings and transfers live in memory. Restarting the application restores the sample schedule and clears all reservations.
+- The 15-minute deadline applies to payment confirmation. After the deadline, the service returns `PAYMENT_EXPIRED` and the slot remains reserved until restart.
+- The browser supplies the simulated transfer and confirmation count. The demo has no authentication or independent ledger. It is intended for local use with synthetic data only.
+
+[BookingServiceTest](src/test/java/com/healthchain/sandbox/BookingServiceTest.java) covers a successful payment, a second reservation for the same slot, a mismatched destination and insufficient confirmations.
+
+## Documentation
+
+- [Architecture and scope](PROJECT_ASSESSMENT.md) describes the current implementation and the proposed payment and scheduling boundaries.
+- [Implementation plan](RCS_IMPLEMENTATION_PLAN.md) lists planned milestones with automated tests and manual checks.

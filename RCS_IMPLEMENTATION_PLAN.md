@@ -1,48 +1,82 @@
-# Health Chain Sandbox — RCS implementation plan
+# Health Chain Sandbox — implementation plan
 
-## Project statement for Meridian
+The [current prototype](README.md) supports in-memory reservations and simulated payments in a single Spring Boot process. The milestones below describe planned work. Each includes an automated acceptance test and a manual scenario with an observable result.
 
-Health Chain Sandbox is a local-first, Java 21/Spring Boot fictional appointment marketplace. A person searches synthetic clinician profiles, selects a slot, reserves it, and completes a deterministic simulated cryptocurrency payment. The hard engineering problems are conflict-free scheduling, non-custodial payment-intent verification, and an auditable event stream whose state can be replayed. It is based on my 2017 project idea and the diagrams retained in this repository.
+The [architecture document](PROJECT_ASSESSMENT.md) defines the role boundaries, payment contract and local deployment model. All core milestones use synthetic data and the local simulator. The optional EVM integration has a separate acceptance check.
 
-It deliberately excludes clinical records, diagnoses, real people, private keys, real wallet addresses, and real payment networks.
+## 1. Persistent reservations and expiration
 
-## Current functional starting point
+SQLite will store clinicians, slots, holds, bookings and cancellations. Reserving a slot and updating its availability will occur in one transaction. Expiration and cancellation will release the slot.
 
-The current app supports seeded fictional availability, a 15-minute booking hold, one booking per slot, a unique simulated receiving address per booking, payment validation, and an in-browser happy-path demo. The `node:test` suite exercises essential business rules.
+- **Automated validation.** Two competing requests for one slot produce one active hold. Clock-controlled tests cover expiry, cancellation and payment at the deadline. Restart tests preserve confirmed bookings and release overdue holds.
+- **Manual check.** Reserve the same slot from two tabs. Only the first request succeeds. Restart during the hold and verify that the slot stays unavailable until expiry, then becomes available again.
 
-Run it:
+## 2. Clinician search and profiles
 
-```powershell
-cd projects\helth-chain
-$env:JAVA_HOME='D:\windows_apps\jdk-21.0.7'
-$env:Path="$env:JAVA_HOME\bin;$env:Path"
-mvn test
-mvn spring-boot:run
-```
+The booking page will support specialty, city, minimum rating and future availability filters. Profiles will show fictional reviews and upcoming slots in chronological order.
 
-Then open `http://localhost:8080`.
+- **Automated validation.** Playwright checks combined filters, keyboard navigation, empty results and stable ordering against a seeded catalog.
+- **Manual check.** Search for Cardiology in Cuiabá, open a matching profile and reserve a slot. The reserved time disappears from the available times. A city with no matches produces an empty result.
 
-## Task plan
+## 3. Patient, clinician and secretary workspaces
 
-Every task is intended to be a substantial, tested milestone rather than a short UI tweak. Complete and review each before the next.
+Role-based access will restrict bookings to their owners and administrative work to assigned practices. Clinicians will manage receiving settings. Secretaries will manage schedules, reservations, appointment changes and payment exceptions.
 
-| Task | Build outcome | Agent validation | Your manual validation |
-| --- | --- | --- | --- |
-| 1. Booking domain and availability | Persist clinicians, slots, holds, cancellations and bookings in SQLite; slot conflict handling remains correct after restart. | Unit/integration tests create competing holds, expire clocks and restart the app; invariant report shows no overlapping confirmed booking. | Open two browser tabs; attempt to reserve the same slot. Confirm the second attempt is refused, then restart and see the first reservation remains. |
-| 2. Search and clinician discovery | Search/filter by specialty, city, rating and future availability; profile page explains the fictional review model. | Playwright scenarios assert filters and accessible results; generated fixtures check sort order deterministically. | Search `Cardiology`, change the city filter, and inspect that only matching synthetic profiles and slots are displayed. |
-| 3. Payment-intent engine | Address allocator interface, expiry jobs, transaction state machine, idempotency keys and local deterministic ledger. | Tests cover wrong asset/address/value, duplicate transaction, expiry, re-submission, confirmation progression and replay. | Make one valid simulated payment; then use developer/API helper to submit a transaction with insufficient amount or wrong recipient and verify the booking is not confirmed. |
-| 4. Event-sourced audit and reconciliation | Append-only event log, booking projection, payment reconciliation page and deterministic replay command. | Replay each generated event fixture into a fresh database and compare projections byte-for-byte; intentionally corrupt fixtures and expect rejection. | Create several bookings, visit the audit page, export/replay the log and compare statuses with the live view. |
-| 5. Concurrent scheduling hardening | Transactional slot allocation, configurable hold timeout, background expiry and concurrency test driver. | 100+ concurrent simulated clients attempt the same and different slots; report proves zero duplicate confirmations and bounded latency. | Start the load scenario, watch the live capacity/audit counters, and try a reservation while it runs. |
-| 6. Offline-first product workflow | Package locked dependencies, seed/reset command, responsive user journey, clinician availability editor and cancellation/refund simulation. | Fresh-machine script installs from the available mirror, seeds data, starts app and completes Playwright journeys without network. | Follow the setup guide from a clean project copy, seed fixtures, book/cancel/rebook through the browser. |
+- **Automated validation.** MockMvc tests cover allowed and denied reads and writes for all three roles across two practices. Only the owning clinician can change receiving settings. No staff action can bypass payment verification.
+- **Manual check.** A secretary publishes a slot, a patient reserves it and the assigned clinician sees the appointment. The secretary can reschedule it but cannot edit the clinician’s wallet settings or open another practice’s schedule.
 
-## Definition of done for the project
+## 4. Payment verification and ledger simulation
 
-- A local browser user can find a fictional clinician, reserve an available slot and complete a simulated BTC payment.
-- A booking is never confirmed unless the independent ledger adapter accepts the intended address, amount, asset and confirmation threshold.
-- One time slot never has two confirmed bookings, including under concurrency and after restart.
-- The audit log can reconstruct state exactly; automated test, Playwright and concurrency reports are visible locally.
-- A reviewer can execute the documented commands offline and personally observe the workflow in a browser.
+The payment service will query a `BlockchainGateway` port for `SettlementEvidence`. The default `SimulatedBlockchainGateway` will generate blocks, transactions and receipts under a controlled clock. Confirmation depth will come from the simulated chain.
 
-## Suggested submission framing
+- **Automated validation.** Tests cover missing transactions, wrong destinations, insufficient amounts, rejected receipts, delayed blocks, outages, duplicate submissions and late payments. Replaying the same scenario produces the same result.
+- **Manual check.** For a two-confirmation quote, include a transfer in one block and observe a pending booking. Add the next block and verify a single confirmation of the booking. Reusing the transfer for another booking fails.
 
-Classify it as **web/full-stack**. Emphasize that it is an existing personal idea with a newly functional starter repository, then describe the upcoming hard problems and measurable bars above. Do not claim real blockchain integration, real healthcare use, or custody of funds.
+## 4A. Native coins, stablecoins and fees
+
+A configurable catalog will define supported networks, token identifiers, decimal precision, fee estimates and confirmation policies. Checkout will show options accepted by the selected clinician and allow comparison by estimated cost and confirmation time.
+
+- **Automated validation.** Fixtures cover different decimal scales, matching tickers with different token identifiers, wrong networks and changes to fees after checkout. The original quote remains unchanged.
+- **Manual check.** Compare a simulated native coin with a stablecoin, select the stablecoin and send the quoted amount on a different network. The booking stays pending. A valid transfer on the selected network can settle it.
+
+## 5. Adapter compatibility
+
+A shared contract suite will define the expected observations for pending, confirmed, failed and unavailable transactions. The offline suite will exercise the simulator. A separate optional integration will use Web3j and a local EVM test node.
+
+- **Automated validation.** An architecture test checks that domain and application code have no Web3j dependencies. The same contract assertions apply to both adapters, with separate fixture setup.
+- **Manual check.** Run the seeded scenarios under the `simulated` profile and inspect the normalized evidence. When the optional node is available, repeat under `evm-test` and compare the resulting booking states.
+
+## 6. Audit history and reconciliation
+
+An append-only event log will record booking changes and payment decisions. A reconciliation view will surface late transfers, mismatches and unresolved payments.
+
+- **Automated validation.** Rebuilding from the event log yields the same booking and payment states as the live application. Tests detect missing, duplicated and out-of-order events.
+- **Manual check.** Let a hold expire, reserve the slot again and submit a late transfer for the first booking. The exception appears in reconciliation and the second reservation remains intact after replay.
+
+## 7. Local Spring services and API Gateway
+
+Scheduling, payment verification and audit will run as separate Java processes with service discovery. The Spring API Gateway will provide the browser entry point.
+
+- **Automated validation.** Integration tests verify registration, routing, timeouts and recovery. A payment service outage leaves the booking unconfirmed. Retries after recovery produce one settlement.
+- **Manual check.** Stop the payment service while a booking is pending. The gateway reports temporary unavailability and the schedule remains accessible. Restart the service and retry the payment.
+
+## 8. Identity and observability
+
+A local identity service will issue short-lived JWTs for fictional accounts. Spring Boot Actuator will expose health, readiness, build information and metrics for each service.
+
+- **Automated validation.** API tests reject expired or altered tokens and enforce the role boundaries from milestone 3. Health checks identify an unavailable service.
+- **Manual check.** Sign in under each role and compare the available actions. Let a test token expire and verify that protected actions require a new session. Check readiness before and after a service restart.
+
+## 9. Concurrent scheduling
+
+A load driver will send competing reservations through the gateway while holds expire, payments arrive and clients retry requests.
+
+- **Automated validation.** At least 100 simulated clients compete for a single slot and then a mixed set of slots. The report lists accepted requests, conflicts, errors and p95 latency. No slot has overlapping active reservations or more than one confirmed booking at a time.
+- **Manual check.** Run the single-slot scenario and compare the load report with the agenda and audit history. Exactly one reservation wins while the hold is active.
+
+## 10. Offline release and end-to-end workflows
+
+The release will include dependency preparation, local startup and reset commands, responsive workspaces and simulated cancellation and refund flows.
+
+- **Automated validation.** With dependencies and browser binaries already available, a clean offline run starts the services, seeds the catalog and completes the Playwright journeys for all three roles.
+- **Manual check.** Start from a clean copy with the prepared dependencies and networking limited to localhost. Publish a slot, book it, simulate payment, cancel, inspect the simulated refund and rebook. Reset the fixtures and verify that the original schedule returns.

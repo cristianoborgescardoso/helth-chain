@@ -1,60 +1,62 @@
-# Health Chain — project assessment and initial plan
+# Health Chain Sandbox — architecture and scope
 
-## Origin and scope
+Health Chain began as a 2017 blockchain hackathon idea. The [original scheduling diagram](804723256_50283.jpg) and [payment workflow](804726311_29372.jpg) trace a patient’s journey from finding a clinician to paying that clinician directly. The sandbox explores how a booking service can match a transfer to the right appointment without taking custody of funds.
 
-Health Chain is a 2017 personal project idea: a marketplace for finding and booking medical appointments, comparing profiles and recommendations, and paying a booked appointment in cryptocurrency. The original BPMN diagrams show the flow from searching by region, selecting a physician and slot, sending a payment, validating it, and confirming the appointment.
+## Current implementation
 
-The historical diagrams are useful product evidence, but they are not a functioning codebase. The current repository must gain a demonstrably functional local application before it can satisfy the RCS V2 starting-repository requirement.
+A single Java 21 application serves the [booking page](src/main/resources/static/index.html) and [REST API](src/main/java/com/healthchain/sandbox/ApiController.java). [BookingService](src/main/java/com/healthchain/sandbox/BookingService.java) stores three clinician profiles, four sample slots, reservations and simulated transfers in memory.
 
-## Eligibility assessment
+| Operation | Current behavior |
+| --- | --- |
+| Find a clinician | `GET /api/doctors?q=...` matches a name, specialty or city. |
+| Check availability | `GET /api/slots` lists slots without a reservation. |
+| Reserve a slot | `POST /api/bookings` creates an `AWAITING_PAYMENT` booking with a generated destination and a 15-minute payment deadline. |
+| Record a test transfer | `POST /api/simulated-transfers` stores the supplied transfer by ID. Recording the same ID again replaces the previous entry. |
+| Confirm payment | `POST /api/bookings/{bookingId}/confirm` checks the booking, deadline and transfer. A successful check marks the transaction ID as used and changes the booking to `PAID_CONFIRMED`. |
+| Inspect bookings | `GET /api/bookings` returns all bookings in the current process. |
 
-The project is a strong candidate **if reframed as a local, fictional appointment marketplace and payment-verification simulator**:
+Confirmation requires a recorded, unused transaction ID, the expected `BTC_SIM` asset and destination, at least the quoted amount and at least two reported confirmations. The browser supplies these observations. The current service checks them against the booking but cannot independently establish settlement or identify the payer.
 
-- It is a personal idea with a clear history and motivation.
-- It is an everyday health application, which the guidelines expressly permit.
-- It has enough depth: search/ranking, availability and conflict-free scheduling, booking state machine, payment-intent design, confirmation/reconciliation, audit history, and end-to-end tests.
-- It must not use real patients, doctors, reviews, wallet keys, transactions, accounts, or production blockchain services. Fixtures must be invented and payments must be testnet or deterministic local simulation only.
+Reservation creation is synchronized within one application instance. Expired payments fail validation, but the service retains the reservation. The [implementation plan](RCS_IMPLEMENTATION_PLAN.md) covers persistent holds, automatic release and recovery across restarts.
 
-It would be ineligible if presented as handling real health/financial data or live cryptocurrency payments. It also risks rejection if submitted now because this repository contains diagrams only.
+## Planned workspaces
 
-## Recommended product boundary
+| Role | Responsibilities | Access boundary |
+| --- | --- | --- |
+| Patient | Compare specialties, ratings, reviews and availability. Reserve a slot and track payment. | Public profiles and the patient’s own bookings. |
+| Clinician | Configure simulated receiving destinations and accepted assets. Review appointments, payment details and reconciliation history. | The clinician’s own practice and private payment settings. |
+| Secretary | Publish available hours, block time, reschedule or cancel bookings and follow up on payment exceptions. | Assigned clinicians only. Payment settings remain private and settlement requires ledger evidence. |
 
-Build a local web app called **Health Chain Sandbox**. It demonstrates booking and non-custodial payment verification without storing private keys or moving funds. It contains fictional clinician profiles, synthetic availability, synthetic ratings, and a pluggable ledger adapter:
+All scenarios use synthetic identities, reviews and transactions. Clinical records, diagnoses, prescriptions, private wallet keys and transfers of real funds are outside the sandbox’s scope.
 
-- `simulated-ledger` is the default and is fully deterministic/offline.
-- `testnet-adapter` is optional future work, never used in RCS sessions unless allowed by the environment and program.
-- No diagnosis, clinical records, prescriptions, or real identities.
+## Proposed payment architecture
 
-## Payment verification design
+The design separates the question “Which booking does this payment cover?” from “Who sent it?” A destination allocated to one payment intent links an observed transfer to a booking. A transaction ID helps locate the transfer. Neither establishes the sender’s identity.
 
-The original idea of asking for the customer’s wallet address plus a receipt is not sufficient proof on its own. A transaction hash can prove that an on-chain payment reached an address for an amount, but normally cannot reliably prove which human initiated it; Bitcoin transactions may use many inputs and change addresses.
+### Payment lifecycle
 
-Use a **payment intent** per booking instead:
+1. The scheduling service places a temporary hold on an available slot. The patient selects an asset and network accepted by the clinician.
+2. The payment service records a `PaymentIntent` with an immutable quote, booking reference, destination, expiry and confirmation threshold. Changes to the clinician’s settings apply to new quotes.
+3. The service queries the `BlockchainGateway` output port. Its adapter translates ledger observations into a `SettlementEvidence` value containing the network, asset, transaction reference, destination, amount, observation time, confirmation depth and finality status.
+4. The domain checks the evidence against the quote and the active hold. A pending transfer remains unconfirmed. A successful match consumes the transfer reference once and confirms the booking. Retrying the same operation returns the recorded outcome.
+5. An expired hold releases the slot. A late transfer enters reconciliation so it cannot displace a subsequent reservation.
 
-1. Create an immutable booking with a quoted amount, asset, expiry, and a unique payment reference.
-2. Assign a unique receiving address to that intent. For Bitcoin, this can be derived from a physician-provided extended public key (xpub) without the platform holding private keys; alternatively, the clinician supplies a fresh address.
-3. Present a BIP-21 payment URI containing that address, exact amount, and reference label.
-4. The customer broadcasts the transfer with any wallet and submits the transaction ID only as a convenience.
-5. The ledger adapter independently verifies recipient address, amount, asset/network, transaction existence, and a configured confirmation count. It records immutable evidence and moves the booking from `AWAITING_PAYMENT` to `PAID_CONFIRMED`.
-6. Reject a transaction ID already linked to another payment intent. Expired intents are not reusable.
+### Assets and network costs
 
-This removes the need to trust a screenshot/receipt and does not custody user funds. The unique receiving address is the critical anti-replay and attribution mechanism. A unique exact amount can be a fallback when only one static address is available, but it is weaker and awkward; it should not be the primary design.
+The planned catalog includes simulated native coins and stablecoins. Each asset and network pair defines its precision, confirmation policy and estimated fee. Prices use integer amounts in the asset’s smallest unit. A token identifier distinguishes assets that share a ticker on the same network.
 
-## Milestones and demonstrable bars
+The checkout lists supported options with estimated fees and confirmation times. A common simulated reference currency makes fees comparable across networks. The quote fixes the selected asset, network and amount. A payment in another asset or on another network requires separate reconciliation.
 
-1. **Functional starting point:** local app with seeded fictional physician search, profiles, availability, and a booking state machine. Playwright covers a complete booking flow.
-2. **Scheduling correctness:** slot holds, expiry and double-booking prevention; property/integration tests demonstrate that concurrent booking attempts never confirm the same slot twice.
-3. **Payment-intent engine:** unique intent/address allocation through a deterministic offline ledger; tests cover wrong recipient, insufficient amount, duplicate transaction, expiry, and confirmations.
-4. **Reconciliation and audit:** administrator view of every booking/payment transition plus deterministic replay from events. A test suite validates invariants and replay results.
-5. **Product polish and scale:** ranking/filtering, clinician availability editor, cancellation/refund *simulation*, and a load/concurrency harness using synthetic data.
+### Adapter contract
 
-## Success criteria
+The planned `simulated` Spring profile selects `SimulatedBlockchainGateway`. A controlled clock and seeded scenarios make block production, receipts, delayed confirmations, rejected transfers and temporary outages reproducible. The adapter reports observations. The payment service owns the decision to confirm a booking.
 
-- A local browser demo lets a fictional user find a clinician, reserve a fictional slot, complete a simulated crypto transfer, and receive a confirmation.
-- No two confirmed bookings share a slot.
-- Payment state changes only after independent simulated-ledger verification; duplicate or wrong transfers never confirm a booking.
-- Event-log replay reproduces booking/payment state exactly, and automated end-to-end and concurrency tests pass.
+An optional `evm-test` profile would select `Web3jBlockchainGateway` for a separate local EVM test node. The adapter would read transactions and receipts over JSON-RPC. Both adapters must pass the same contract tests before they can be treated as interchangeable. The offline workflow requires only the simulator.
 
-## Stack suited to the offline desktop
+## Planned local deployment
 
-Use Java 21 and Spring Boot for the backend and serve a local web UI from the same application. Use SQLite for the initial single-machine version, with JUnit/MockMvc and Playwright for tests. Keep Maven dependencies conservative and pre-resolve them before upload; PostgreSQL can be introduced later only if concurrency/load milestones need it.
+The first persistence milestone uses SQLite. PostgreSQL remains an option for later concurrency tests. The service split will follow the scheduling, payment and audit boundaries established in the single application.
+
+A Spring API Gateway will route browser requests to locally registered services. An identity service will issue short-lived JWTs for fictional accounts. Each service will check access to its own resources and expose health, readiness, build information and metrics through Spring Boot Actuator.
+
+The target deployment runs as local Java processes without Docker, cloud accounts or public blockchain access.

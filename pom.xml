@@ -4,6 +4,13 @@
   <parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>3.3.5</version><relativePath/></parent>
   <groupId>com.healthchain</groupId><artifactId>health-chain-sandbox</artifactId><version>0.1.0-SNAPSHOT</version>
   <name>Health Chain Sandbox</name><description>Fictional appointment marketplace and payment verification sandbox</description>
+  <licenses>
+    <license>
+      <name>MIT License</name>
+      <url>https://opensource.org/license/mit</url>
+      <distribution>repo</distribution>
+    </license>
+  </licenses>
   <properties><java.version>21</java.version></properties>
   <dependencies>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>
